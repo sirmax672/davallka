@@ -16,3 +16,4 @@
 - Preserve legacy bytes in place using a read-only mount; store mutations in a separate transactional catalog and new blob directory.
 - Keep both stdio MCP and remote Streamable HTTP MCP. Protect remote access with OAuth authorization code + PKCE, resource-bound tokens, `images:manage`, and consent through the existing administrator login; do not create a second user store.
 - No automatic purge; URL changes preserve the previous alias by default.
+- Video uploads use separate MCP/API entry points and the existing catalog/blob model. Support MP4, MOV and WebM up to 50 MiB, validated by ffprobe without transcoding. Existing asset mutation tools accept video IDs; image lists and cleanup previews retain their original scope.
