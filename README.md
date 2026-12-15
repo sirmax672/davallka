@@ -9,7 +9,7 @@ A small public file-sharing service with an authenticated browser UI, image mana
 - Existing `/view/<path>` and `/download/<path>` URLs continue working after catalog import. Do not replace an existing deployment's bind mapping with the example Compose mapping without checking its real data location.
 - Both legacy assets and new assets are managed through the catalog. Deletion disables all URLs with HTTP 410 and retains bytes for restoration. There is no automatic purge.
 - API/MCP rename changes display/download name without changing URL. Changing the canonical path is separate; `keep_old_alias` defaults to true. Browser filename rename changes its path while retaining the old URL.
-- General browser uploads remain supported. Only verified raster images are rendered inline; other content, including HTML/SVG/PDF, is downloaded as an attachment. The image API rejects invalid/unsupported raster content.
+- General browser uploads remain supported. Verified raster images and videos uploaded through the video API render inline. Other content, including HTML/SVG/PDF, downloads as an attachment. The image API requires valid raster content.
 
 ## Setup
 
@@ -42,6 +42,8 @@ OIDC access and refresh tokens stay in an encrypted server-side SQLite table, no
 
 Optional limits: `MAX_FILE_BYTES` (100 MiB), `MAX_REQUEST_BYTES` (101 MiB, including multipart overhead), `MAX_STORAGE_BYTES` (10 GiB catalogued bytes, including soft-deleted assets). Image validation allows at most 40 million pixels per frame, 80 million across frames and 200 frames. The request limit at your reverse proxy must also accommodate multipart overhead. Apply independent disk-capacity monitoring: orphan/staging files and SQLite overhead are outside the logical quota.
 
+Video uploads accept MP4, MOV and WebM, up to 50 MiB (52,428,800 bytes) per file, subject to a lower configured file limit. Install `ffprobe` (from FFmpeg) for content validation; the Docker image includes it. Validation uses local-only container probing with a 15-second timeout and requires a video stream. Files are stored without transcoding; playback depends on the browser's codec support. Public video URLs support HTTP Range requests for seeking. Existing unclassified files retain their attachment behavior.
+
 Browser actions require a session and CSRF token. Logout is POST. API credentials are separate from browser sessions. The old `/api/files` endpoint now requires browser authentication; public direct links remain public. `/healthz` checks database availability. Invalid/missing asset paths return HTTP 400/404; revoked/deleted URLs return 410.
 
 An operator-controlled `state/maintenance` marker temporarily returns 503 for file mutations while keeping public reads and login available. This allows read verification before enabling writes during a release.
@@ -59,6 +61,8 @@ Use `Authorization: Bearer <token>` and HTTPS. Keep tokens in a private credenti
 | `POST /api/v1/images/{id}/path` | write | JSON `path`, `keep_old_alias`, `expected_version`. |
 | `DELETE /api/v1/images/{id}` | delete | JSON `expected_version`; recoverable deletion. |
 | `POST /api/v1/images/{id}/restore` | write | JSON `expected_version`. |
+
+`POST /api/v1/videos` accepts multipart video with the same fields and idempotency contract as image upload. `GET /api/v1/videos` lists verified videos with the same pagination, folder and deletion filters. The existing `/api/v1/images/{id}` metadata and mutation routes accept video IDs as well. The image list and cleanup preview remain restricted to images. No schema migration is required.
 
 Asset results contain `id`, `name`, `path`, `url`, `download_url`, `media_type`, `size`, `sha256`, `version`, timestamps and `deleted_at`. List results include `items`, `total`, `limit`, `offset`. Errors use `{"error":{"code":"...","message":"..."}}`. Paths are relative; traversal, absolute paths, hidden components, drive/UNC paths and symlinks are rejected. Revoked paths stay reserved to prevent silent URL reassignment.
 
@@ -99,6 +103,10 @@ Example MCP client configuration (replace paths and use private environment inje
 Alternatively run the stdio server through an authenticated SSH command and `docker exec -i <container> python mcp_server.py`; the API credential can stay inside the container. Do not allocate a TTY. The HTTP endpoint always requires OAuth authorization.
 
 Tools: `upload_image`, `get_image`, `list_images`, `rename_image`, `set_image_path`, `delete_image`, `restore_image`, `list_cleanup_candidates`.
+
+Video tools are `upload_video(video_base64, name, idempotency_key, path?)` and `list_videos(limit?, offset?, folder?, deleted?)`. Upload returns the ID and public view/download URLs. Use the existing `get_image`, `rename_image`, `set_image_path`, `delete_image` and `restore_image` tools with that ID to manage the video. Refresh the client's tool list after upgrading.
+
+- Videos may contain up to 50 MiB of decoded bytes. Base64 expands that to about 67 MiB, so the HTTP MCP request limit is 70 MiB. Configure the reverse proxy to accept at least 70 MiB requests. MCP POST requests are processed one at a time to bound allocation of large JSON/base64 payloads. A client may impose a smaller tool-argument limit of its own.
 
 - `upload_image` accepts base64 bytes up to 10 MiB decoded and requires an idempotency key. Larger images use the multipart API. A remote server cannot read a laptop file by path; read/encode the file on the client.
 - Cleanup only lists candidates. Age does not prove an image is unreferenced. Review exact IDs and versions before deletion.

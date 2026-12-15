@@ -1,5 +1,6 @@
 """Run the browser app and authenticated Streamable HTTP MCP on one origin."""
 
+import asyncio
 from urllib.parse import urlsplit
 
 from a2wsgi import WSGIMiddleware
@@ -41,7 +42,8 @@ mcp_http = mcp.streamable_http_app(
     streamable_http_path="/mcp",
     stateless_http=True,
     json_response=True,
-    max_request_body_size=16 * 1024**2,
+    # A 50 MiB file occupies about 67 MiB when base64 encoded in JSON.
+    max_request_body_size=70 * 1024**2,
     transport_security=TransportSecuritySettings(
         enable_dns_rebinding_protection=True,
         allowed_hosts=[host, hostname, f"{hostname}:443"],
@@ -66,12 +68,18 @@ class CombinedApplication:
     def __init__(self, protocol_app, browser_app):
         self.protocol_app = protocol_app
         self.browser_app = browser_app
+        self.mcp_request_slot = asyncio.Semaphore(1)
 
     async def __call__(self, scope, receive, send):
         if scope["type"] == "lifespan":
             await self.protocol_app(scope, receive, send)
         elif scope["type"] == "http" and scope["path"] in MCP_ROUTES:
-            await self.protocol_app(scope, receive, send)
+            if scope["path"] == "/mcp" and scope["method"] == "POST":
+                # Bound concurrent base64/JSON allocations before reading the body.
+                async with self.mcp_request_slot:
+                    await self.protocol_app(scope, receive, send)
+            else:
+                await self.protocol_app(scope, receive, send)
         else:
             await self.browser_app(scope, receive, send)
 

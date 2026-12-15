@@ -533,7 +533,7 @@ def create_app(test_config=None):
             # End the form navigation before opening the client's callback.
             return render_template("oauth_return.html", callback=callback)
         scope_labels = {
-            "images:manage": "View, upload, rename, move, delete and restore images",
+            "images:manage": "View, upload, rename, move, delete and restore images and videos",
             "offline_access": "Keep this connection active by refreshing its access token",
         }
         scopes = [scope_labels.get(scope, scope) for scope in details["scopes"]]
@@ -600,9 +600,10 @@ def create_app(test_config=None):
 
     def serve(path, download=False):
         asset = store.lookup(path)
-        response = send_file(store.file_path(asset), mimetype=asset["media_type"], as_attachment=download or not asset["is_image"], download_name=asset["name"], etag=asset["sha256"], conditional=True, max_age=0)
+        inline = asset["is_image"] or asset["media_type"] in {"video/mp4", "video/quicktime", "video/webm"}
+        response = send_file(store.file_path(asset), mimetype=asset["media_type"], as_attachment=download or not inline, download_name=asset["name"], etag=asset["sha256"], conditional=True, max_age=0)
         response.headers["Cache-Control"] = "no-cache"
-        if not asset["is_image"]:
+        if not inline:
             response.headers["Content-Security-Policy"] = "sandbox; default-src 'none'; frame-ancestors 'none'"
         return response
 
@@ -653,6 +654,7 @@ def create_app(test_config=None):
         files, _ = store.browse("")
         return jsonify([{"name": a["name"], "size": a["size"], "modified": a["modified_at"], "extension": PurePosixPath(a["canonical_path"]).suffix.lstrip("."), "is_image": bool(a["is_image"])} for a in files])
 
+    @app.get("/api/v1/videos")
     @app.get("/api/v1/images")
     @require_scope("read")
     def list_images():
@@ -663,17 +665,18 @@ def create_app(test_config=None):
             raise StorageError("Invalid pagination or timestamp") from None
         if older_than is not None and not math.isfinite(older_than):
             raise StorageError("Invalid timestamp")
-        result = store.list(limit, offset, request.args.get("folder"), request.args.get("deleted") == "true", older_than=older_than)
+        result = store.list(limit, offset, request.args.get("folder"), request.args.get("deleted") == "true", older_than=older_than, videos_only=request.path == "/api/v1/videos")
         result["items"] = [public(a) for a in result["items"]]
         return jsonify(result)
 
+    @app.post("/api/v1/videos")
     @app.post("/api/v1/images")
     @require_scope("write")
     def upload_image():
         file = request.files.get("file")
         if not file or not file.filename:
-            raise StorageError("A raster image file is required")
-        asset, created = store.upload(file.stream, request.form.get("name") or file.filename, request.form.get("path"), request.headers.get("Idempotency-Key"))
+            raise StorageError("A file is required")
+        asset, created = store.upload(file.stream, request.form.get("name") or file.filename, request.form.get("path"), request.headers.get("Idempotency-Key"), video=request.path == "/api/v1/videos")
         return jsonify(public(asset)), 201 if created else 200
 
     @app.get("/api/v1/images/<asset_id>")

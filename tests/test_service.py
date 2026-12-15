@@ -218,7 +218,7 @@ def test_mcp_tools_end_to_end(app):
         async with Client(server) as c:
             tools = await c.list_tools()
             names = {t.name for t in tools.tools}
-            assert names == {"upload_image", "get_image", "list_images", "rename_image", "set_image_path", "delete_image", "restore_image", "list_cleanup_candidates"}
+            assert names == {"upload_image", "upload_video", "list_videos", "get_image", "list_images", "rename_image", "set_image_path", "delete_image", "restore_image", "list_cleanup_candidates"}
             async def call(name, args):
                 result = await c.call_tool(name, args)
                 assert not result.is_error, result
@@ -247,7 +247,7 @@ def test_real_stdio_transport(app):
     async def scenario():
         params = StdioServerParameters(command=sys.executable, args=[str(Path(__file__).resolve().parents[1] / "mcp_server.py")], env={"DAVALLKA_API_URL": f"http://127.0.0.1:{http.server_port}", "DAVALLKA_MCP_API_TOKEN": TOKEN})
         async with Client(params) as c:
-            assert len((await c.list_tools()).tools) == 8
+            assert len((await c.list_tools()).tools) == 10
             result = await c.call_tool("list_images", {})
             assert not result.is_error and result.structured_content["total"] == 1
     try:

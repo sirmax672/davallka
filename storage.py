@@ -1,16 +1,20 @@
 """Transactional catalog; legacy bytes are immutable and never moved/deleted."""
 from contextlib import contextmanager
 import hashlib
+import json
 import os
 from pathlib import Path, PurePosixPath
 import re
 import sqlite3
+import subprocess
 import tempfile
 import time
 import uuid
 import warnings
 
 from PIL import Image, UnidentifiedImageError
+
+MAX_VIDEO_BYTES = 50 * 1024**2
 
 
 class StorageError(Exception):
@@ -80,6 +84,34 @@ def inspect_image(path, strict=False):
         if strict:
             raise StorageError("A valid raster image within pixel/frame limits is required") from None
         return "application/octet-stream", False
+
+
+def inspect_video(path, name):
+    """Probe only local MP4/MOV or WebM containers, with bounded work."""
+    suffix = PurePosixPath(name).suffix.lower()
+    formats = {".mp4": ("mov", "video/mp4"), ".mov": ("mov", "video/quicktime"),
+               ".webm": ("matroska,webm", "video/webm")}
+    if suffix not in formats:
+        raise StorageError("Video must be MP4, MOV or WebM")
+    demuxer, mime = formats[suffix]
+    try:
+        result = subprocess.run([
+            "ffprobe", "-v", "fatal", "-max_alloc", "33554432",
+            "-protocol_whitelist", "file", "-format_whitelist", demuxer,
+            "-probesize", "8388608", "-analyzeduration", "5000000", "-max_streams", "32",
+            "-select_streams", "V", "-show_entries", "stream=codec_name,width,height",
+            "-of", "json", str(path),
+        ], stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, timeout=15, check=True)
+        streams = json.loads(result.stdout).get("streams", [])
+        if not streams or not all(s.get("codec_name") and 0 < s.get("width", 0) * s.get("height", 0) <= 40_000_000 for s in streams):
+            raise ValueError("No usable video stream")
+        if suffix == ".webm" and any(s["codec_name"] not in {"vp8", "vp9", "av1"} for s in streams):
+            raise ValueError("Unsupported WebM video codec")
+    except FileNotFoundError:
+        raise StorageError("Video validation is unavailable", 503, "video_unavailable") from None
+    except (subprocess.SubprocessError, OSError, ValueError, TypeError):
+        raise StorageError("A valid video with a readable video stream is required") from None
+    return mime, False
 
 
 class Store:
@@ -185,11 +217,13 @@ class Store:
             raise StorageError("Stored file unavailable", 404, "not_found")
         return path
 
-    def list(self, limit=50, offset=0, folder=None, deleted=False, images_only=True, older_than=None):
+    def list(self, limit=50, offset=0, folder=None, deleted=False, images_only=True, older_than=None, videos_only=False):
         if not 1 <= limit <= 200 or not 0 <= offset <= 2**31 - 1:
             raise StorageError("Invalid pagination")
         clauses, params = ["deleted_at IS NOT NULL" if deleted else "deleted_at IS NULL"], []
-        if images_only:
+        if videos_only:
+            clauses.append("media_type IN ('video/mp4','video/quicktime','video/webm')")
+        elif images_only:
             clauses.append("is_image=1")
         if folder is not None:
             safe_path(folder, allow_empty=True)
@@ -217,7 +251,7 @@ class Store:
                 raise StorageError("Parent path reserved by a file", 409, "conflict")
             db.execute("INSERT OR IGNORE INTO folders VALUES (?,?)", (parent, time.time()))
 
-    def upload(self, stream, name, path=None, idempotency_key=None, strict_image=True, choose_suffix=False):
+    def upload(self, stream, name, path=None, idempotency_key=None, strict_image=True, choose_suffix=False, video=False):
         name, path = safe_name(name), safe_path(path or name)
         if idempotency_key and (len(idempotency_key) > 128 or not re.fullmatch(r"[A-Za-z0-9_.:-]+", idempotency_key)):
             raise StorageError("Invalid idempotency key")
@@ -228,13 +262,13 @@ class Store:
             with os.fdopen(fd, "wb") as f:
                 while chunk := stream.read(1024 * 1024):
                     size += len(chunk)
-                    if size > self.max_file_bytes:
+                    if size > min(self.max_file_bytes, MAX_VIDEO_BYTES if video else self.max_file_bytes):
                         raise StorageError("File too large", 413, "too_large")
                     digest.update(chunk)
                     f.write(chunk)
                 f.flush()
                 os.fsync(f.fileno())
-            mime, image = inspect_image(temp_path, strict=strict_image)
+            mime, image = inspect_video(temp_path, name) if video else inspect_image(temp_path, strict=strict_image)
             sha = digest.hexdigest()
             request_digest = hashlib.sha256((sha + "\0" + name + "\0" + path).encode()).hexdigest()
             with self.connection(write=True) as db:
