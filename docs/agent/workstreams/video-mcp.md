@@ -12,6 +12,7 @@
 - Videos use the existing catalog and immutable blobs. No schema change. Validation requires an actual video stream using ffprobe, a local format/protocol allowlist, bounded probing and timeout. The Docker image installs FFmpeg.
 - Public video responses use their verified MIME type, inline disposition and conditional Range requests. Unsupported files remain attachments. Content is stored without transcoding, so browser codec support determines playback.
 - HTTP MCP accepts 70 MiB requests to accommodate base64. MCP POST bodies are processed sequentially to bound large allocations. The configured file limit still applies if it is below 50 MiB.
+- [MCP admission](mcp-admission.md) bounds slot waiting to one second and provides separate connection/task headroom for browser and internal API traffic.
 - The release pins OpenTelemetry API 1.45.2, addressing the trace-context parser advisory found by dependency audit.
 
 ## Verified results
