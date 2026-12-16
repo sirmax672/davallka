@@ -106,7 +106,7 @@ Tools: `upload_image`, `get_image`, `list_images`, `rename_image`, `set_image_pa
 
 Video tools are `upload_video(video_base64, name, idempotency_key, path?)` and `list_videos(limit?, offset?, folder?, deleted?)`. Upload returns the ID and public view/download URLs. Use the existing `get_image`, `rename_image`, `set_image_path`, `delete_image` and `restore_image` tools with that ID to manage the video. Refresh the client's tool list after upgrading.
 
-- Videos may contain up to 50 MiB of decoded bytes. Base64 expands that to about 67 MiB, so the HTTP MCP request limit is 70 MiB. Configure the reverse proxy to accept at least 70 MiB requests. MCP POST requests are processed one at a time to bound allocation of large JSON/base64 payloads. A client may impose a smaller tool-argument limit of its own.
+- Videos may contain up to 50 MiB of decoded bytes. Base64 expands that to about 67 MiB, so the HTTP MCP request limit is 70 MiB. Configure the reverse proxy to accept at least 70 MiB requests. MCP POST requests are processed one at a time to bound allocation of large JSON/base64 payloads. If the slot is occupied for over one second, the request receives HTTP 503 with `Retry-After: 1`. The container allows 64 concurrent connections/tasks across UI, MCP and internal API requests. A client may impose a smaller tool-argument limit of its own.
 
 - `upload_image` accepts base64 bytes up to 10 MiB decoded and requires an idempotency key. Larger images use the multipart API. A remote server cannot read a laptop file by path; read/encode the file on the client.
 - Cleanup only lists candidates. Age does not prove an image is unreferenced. Review exact IDs and versions before deletion.

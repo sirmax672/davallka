@@ -4,6 +4,7 @@ import asyncio
 from urllib.parse import urlsplit
 
 from a2wsgi import WSGIMiddleware
+from starlette.responses import JSONResponse
 from mcp.server.auth.settings import AuthSettings, ClientRegistrationOptions, RevocationOptions
 from mcp.server import MCPServer
 from mcp.server.transport_security import TransportSecuritySettings
@@ -76,8 +77,20 @@ class CombinedApplication:
         elif scope["type"] == "http" and scope["path"] in MCP_ROUTES:
             if scope["path"] == "/mcp" and scope["method"] == "POST":
                 # Bound concurrent base64/JSON allocations before reading the body.
-                async with self.mcp_request_slot:
+                try:
+                    await asyncio.wait_for(self.mcp_request_slot.acquire(), timeout=1)
+                except TimeoutError:
+                    response = JSONResponse(
+                        {"jsonrpc": "2.0", "id": None, "error": {
+                            "code": -32000, "message": "MCP is busy. Retry this request shortly.",
+                        }}, status_code=503, headers={"Retry-After": "1"},
+                    )
+                    await response(scope, receive, send)
+                    return
+                try:
                     await self.protocol_app(scope, receive, send)
+                finally:
+                    self.mcp_request_slot.release()
             else:
                 await self.protocol_app(scope, receive, send)
         else:
