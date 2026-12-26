@@ -8,6 +8,8 @@
 
 ## Current state
 
+- Follow-up `883cd6d52f35e55ccab094813a998e3ea9b24751` detects containers from file content rather than the supplied name. It also accepts MKV, AVI, MPEG, MPEG-TS, 3GP, Ogg, ASF/WMV and FLV. Windows passed all 51 tests, including uploads without extensions, range reads and recovery for representative containers.
+
 - `upload_video` and `list_videos` use authenticated `/api/v1/videos`. Existing metadata, rename, path, delete and restore tools accept video IDs. Image listing and cleanup remain image-only.
 - Videos use the existing catalog and immutable blobs. No schema change. Validation requires an actual video stream using ffprobe, a local format/protocol allowlist, bounded probing and timeout. The Docker image installs FFmpeg.
 - Public video responses use their verified MIME type, inline disposition and conditional Range requests. Unsupported files remain attachments. Content is stored without transcoding, so browser codec support determines playback.
