@@ -14,14 +14,18 @@ from storage import MAX_VIDEO_BYTES
 from test_service import app, client, auth, TOKEN, READ_TOKEN, png
 
 
-@pytest.fixture(params=[("mp4", "mpeg4", "video/mp4"), ("webm", "libvpx", "video/webm"), ("mov", "mpeg4", "video/quicktime")])
+@pytest.fixture(params=[
+    ("mp4", "mpeg4", "video/mp4"), ("webm", "libvpx", "video/webm"),
+    ("mov", "mpeg4", "video/quicktime"), ("mkv", "libvpx", "video/x-matroska"),
+    ("avi", "mpeg4", "video/x-msvideo"), ("ts", "mpeg2video", "video/mp2t"),
+])
 def video(request, tmp_path):
     if not shutil.which("ffmpeg"):
         pytest.fail("ffmpeg is required for video validation tests")
     extension, codec, mime = request.param
     path = tmp_path / ("clip." + extension)
     subprocess.run(["ffmpeg", "-v", "error", "-f", "lavfi", "-i",
-                    "color=c=blue:s=16x16:r=10", "-t", "0.2", "-c:v", codec,
+                    "color=c=blue:s=16x16:r=25", "-t", "1", "-c:v", codec,
                     "-threads", "1", str(path)], check=True, timeout=15)
     return path.name, path.read_bytes(), mime
 
@@ -33,11 +37,13 @@ def post_video(client, name, content, key="video-test", token=TOKEN):
 
 def test_video_lifecycle_ranges_and_image_isolation(app, client, video):
     name, content, mime = video
+    extension = name.rsplit(".", 1)[1]
+    name = "clip"
     response = post_video(client, name, content)
     assert response.status_code == 201
     asset = response.json
     assert post_video(client, name, content).json["id"] == asset["id"]
-    assert post_video(client, "different." + name.rsplit(".", 1)[1], content).status_code == 409
+    assert post_video(client, "different." + extension, content).status_code == 409
     assert client.get("/api/v1/images", headers=auth()).json["total"] == 1
     assert client.get("/api/v1/videos", headers=auth()).json["items"][0]["id"] == asset["id"]
     path = "/view/" + name
@@ -50,7 +56,7 @@ def test_video_lifecycle_ranges_and_image_isolation(app, client, video):
     assert response.headers["Content-Disposition"].startswith("attachment")
     response.close()
     url = "/api/v1/images/" + asset["id"]
-    asset = client.post(url + "/path", headers=auth(), json={"path": "clips/renamed." + name.rsplit(".", 1)[1], "expected_version": asset["version"]}).json
+    asset = client.post(url + "/path", headers=auth(), json={"path": "clips/renamed." + extension, "expected_version": asset["version"]}).json
     assert client.get(path).status_code == 200
     asset = client.delete(url, headers=auth(), json={"expected_version": asset["version"]}).json
     assert client.get(path).status_code == 410

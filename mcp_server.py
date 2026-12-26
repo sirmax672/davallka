@@ -69,7 +69,7 @@ def create_mcp(api_url=None, api_token=None, transport=None, server=None):
 
     @server.tool(annotations=read, structured_output=True)
     def list_videos(limit: int = 50, offset: int = 0, folder: str | None = None, deleted: bool = False) -> dict[str, Any]:
-        """List uploaded MP4, MOV and WebM videos, including their IDs and public URLs."""
+        """List uploaded videos, including their IDs and public URLs."""
         params = {"limit": limit, "offset": offset, "deleted": str(deleted).lower()}
         if folder is not None:
             params["folder"] = folder
@@ -77,7 +77,10 @@ def create_mcp(api_url=None, api_token=None, transport=None, server=None):
 
     @server.tool(annotations=write, structured_output=True)
     def upload_video(video_base64: str, name: str, idempotency_key: str, path: str | None = None) -> dict[str, Any]:
-        """Upload MP4, MOV or WebM video, up to 50 MiB decoded; return ID and public URLs.
+        """Upload video up to 50 MiB decoded and return its ID and public URLs.
+
+        Supports MP4, MOV, 3GP, WebM, MKV, AVI, MPEG, MPEG-TS, Ogg, ASF/WMV and FLV.
+        The server detects the container from the file bytes.
 
         Read and base64-encode the file on the client. Reuse the idempotency key for
         identical retries. Existing get_image, rename_image, set_image_path,

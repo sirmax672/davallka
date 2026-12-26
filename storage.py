@@ -86,27 +86,41 @@ def inspect_image(path, strict=False):
         return "application/octet-stream", False
 
 
-def inspect_video(path, name):
-    """Probe only local MP4/MOV or WebM containers, with bounded work."""
-    suffix = PurePosixPath(name).suffix.lower()
-    formats = {".mp4": ("mov", "video/mp4"), ".mov": ("mov", "video/quicktime"),
-               ".webm": ("matroska,webm", "video/webm")}
-    if suffix not in formats:
-        raise StorageError("Video must be MP4, MOV or WebM")
-    demuxer, mime = formats[suffix]
+def inspect_video(path):
+    """Probe supported local video containers with bounded work."""
+    formats = {
+        "mov": "video/mp4", "matroska": "video/x-matroska", "avi": "video/x-msvideo",
+        "mpeg": "video/mpeg", "mpegts": "video/mp2t", "ogg": "video/ogg",
+        "asf": "video/x-ms-asf", "flv": "video/x-flv",
+    }
     try:
         result = subprocess.run([
             "ffprobe", "-v", "fatal", "-max_alloc", "33554432",
-            "-protocol_whitelist", "file", "-format_whitelist", demuxer,
+            "-protocol_whitelist", "file", "-format_whitelist", ",".join([*formats, "webm"]),
             "-probesize", "8388608", "-analyzeduration", "5000000", "-max_streams", "32",
-            "-select_streams", "V", "-show_entries", "stream=codec_name,width,height",
+            "-select_streams", "V", "-show_entries", "stream=codec_name,width,height:format=format_name:format_tags=major_brand",
             "-of", "json", str(path),
         ], stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, timeout=15, check=True)
-        streams = json.loads(result.stdout).get("streams", [])
+        probe = json.loads(result.stdout)
+        streams = probe.get("streams", [])
         if not streams or not all(s.get("codec_name") and 0 < s.get("width", 0) * s.get("height", 0) <= 40_000_000 for s in streams):
             raise ValueError("No usable video stream")
-        if suffix == ".webm" and any(s["codec_name"] not in {"vp8", "vp9", "av1"} for s in streams):
-            raise ValueError("Unsupported WebM video codec")
+        container = probe.get("format", {})
+        kind = container.get("format_name", "").split(",")[0]
+        mime = formats.get(kind)
+        if mime is None:
+            raise ValueError("Unsupported video container")
+        if kind == "mov":
+            brand = container.get("tags", {}).get("major_brand", "").strip().lower()
+            if brand == "qt":
+                mime = "video/quicktime"
+            elif brand.startswith(("3gp", "3g2")):
+                mime = "video/3gpp2" if brand.startswith("3g2") else "video/3gpp"
+        elif kind == "matroska":
+            with path.open("rb") as file:
+                # FFprobe reports the same demuxer for Matroska and WebM.
+                if b"\x42\x82\x84webm" in file.read(256):
+                    mime = "video/webm"
     except FileNotFoundError:
         raise StorageError("Video validation is unavailable", 503, "video_unavailable") from None
     except (subprocess.SubprocessError, OSError, ValueError, TypeError):
@@ -222,7 +236,7 @@ class Store:
             raise StorageError("Invalid pagination")
         clauses, params = ["deleted_at IS NOT NULL" if deleted else "deleted_at IS NULL"], []
         if videos_only:
-            clauses.append("media_type IN ('video/mp4','video/quicktime','video/webm')")
+            clauses.append("media_type LIKE 'video/%'")
         elif images_only:
             clauses.append("is_image=1")
         if folder is not None:
@@ -268,7 +282,7 @@ class Store:
                     f.write(chunk)
                 f.flush()
                 os.fsync(f.fileno())
-            mime, image = inspect_video(temp_path, name) if video else inspect_image(temp_path, strict=strict_image)
+            mime, image = inspect_video(temp_path) if video else inspect_image(temp_path, strict=strict_image)
             sha = digest.hexdigest()
             request_digest = hashlib.sha256((sha + "\0" + name + "\0" + path).encode()).hexdigest()
             with self.connection(write=True) as db:

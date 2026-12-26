@@ -600,7 +600,7 @@ def create_app(test_config=None):
 
     def serve(path, download=False):
         asset = store.lookup(path)
-        inline = asset["is_image"] or asset["media_type"] in {"video/mp4", "video/quicktime", "video/webm"}
+        inline = asset["is_image"] or asset["media_type"].startswith("video/")
         response = send_file(store.file_path(asset), mimetype=asset["media_type"], as_attachment=download or not inline, download_name=asset["name"], etag=asset["sha256"], conditional=True, max_age=0)
         response.headers["Cache-Control"] = "no-cache"
         if not inline:
