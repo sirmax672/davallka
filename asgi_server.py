@@ -5,6 +5,7 @@ from urllib.parse import urlsplit
 
 from a2wsgi import WSGIMiddleware
 from starlette.responses import JSONResponse
+from starlette.types import Message
 from mcp.server.auth.settings import AuthSettings, ClientRegistrationOptions, RevocationOptions
 from mcp.server import MCPServer
 from mcp.server.transport_security import TransportSecuritySettings
@@ -66,6 +67,8 @@ MCP_ROUTES = {
 class CombinedApplication:
     """Dispatch SDK protocol routes to ASGI and the existing UI to WSGI."""
 
+    mcp_post_timeout = 120
+
     def __init__(self, protocol_app, browser_app):
         self.protocol_app = protocol_app
         self.browser_app = browser_app
@@ -87,8 +90,27 @@ class CombinedApplication:
                     )
                     await response(scope, receive, send)
                     return
+                response_started = False
+
+                async def send_response(message: Message):
+                    nonlocal response_started
+                    if message["type"] == "http.response.start":
+                        response_started = True
+                    await send(message)
+
+                deadline = asyncio.timeout(self.mcp_post_timeout)
                 try:
-                    await self.protocol_app(scope, receive, send)
+                    async with deadline:
+                        await self.protocol_app(scope, receive, send_response)
+                except TimeoutError:
+                    if not deadline.expired() or response_started:
+                        raise
+                    response = JSONResponse(
+                        {"jsonrpc": "2.0", "id": None, "error": {
+                            "code": -32000, "message": "MCP request timed out.",
+                        }}, status_code=504,
+                    )
+                    await response(scope, receive, send)
                 finally:
                     self.mcp_request_slot.release()
             else:

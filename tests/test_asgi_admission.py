@@ -54,5 +54,10 @@ def test_busy_mcp_does_not_hold_browser_requests_or_leak_its_slot(app, monkeypat
             release.set()
             await first
         assert (await request("/mcp", "POST"))[0]["status"] == 200
+        release.clear()
+        dispatcher.mcp_post_timeout = .05
+        assert (await request("/mcp", "POST"))[0]["status"] == 504
+        release.set()
+        assert (await request("/mcp", "POST"))[0]["status"] == 200
 
     asyncio.run(scenario())
