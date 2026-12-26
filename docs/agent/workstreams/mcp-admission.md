@@ -5,6 +5,7 @@
 - Keep browser and health requests responsive during concurrent MCP traffic.
 - Branch/worktree: `master`, primary checkout; base `14cc552`.
 - Implementation/resume commit: `239bf674658a4220d086d18c038345b20b720649`. PR/issue: none.
+- Follow-up `65664070a1f77588983942714382556f0bca83ed` adds a 120-second deadline for the active POST and returns HTTP 504 if the response has not started. Regression coverage verifies that the next POST can acquire the slot after a timeout.
 
 ## Current state
 
