@@ -276,6 +276,8 @@ class OAuthState:
         return OAuthToken(access_token=access, token_type="Bearer", expires_in=ACCESS_TOKEN_TTL, scope=" ".join(scopes), refresh_token=refresh)
 
     async def exchange_authorization_code(self, client: OAuthClientInformationFull, authorization_code: AuthorizationCode) -> OAuthToken:
+        if not authorization_code.subject or not await self.subject_is_authorized(authorization_code.subject):
+            raise TokenError("invalid_grant", "The administrator authorization is no longer active")
         now = int(time.time())
         with self.connection() as db:
             db.execute("BEGIN IMMEDIATE")
@@ -289,15 +291,10 @@ class OAuthState:
             payload = json.loads(row["code_json"])
             payload["code"] = authorization_code.code
             stored = AuthorizationCode.model_validate(payload)
-            if stored.resource != self.resource_url or not stored.subject:
+            if stored.resource != self.resource_url or stored.subject != authorization_code.subject:
                 db.execute("ROLLBACK")
                 raise TokenError("invalid_grant", "The authorization code is not valid for this resource")
             db.execute("DELETE FROM oauth_codes WHERE code_hash=?", (_hash(stored.code),))
-            db.execute("COMMIT")
-        if not await self.subject_is_authorized(stored.subject):
-            raise TokenError("invalid_grant", "The administrator authorization is no longer active")
-        with self.connection() as db:
-            db.execute("BEGIN IMMEDIATE")
             result = self._insert_tokens(db, client.client_id, stored.subject, stored.scopes, stored.resource)
             db.execute("COMMIT")
         return result

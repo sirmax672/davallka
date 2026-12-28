@@ -12,7 +12,7 @@ from mcp.server.auth.settings import AuthSettings, ClientRegistrationOptions, Re
 from mcp.server import MCPServer
 from mcp.server.transport_security import TransportSecuritySettings
 
-from app import create_app
+from app import OIDCUnavailable, create_app
 from mcp_server import create_mcp
 
 
@@ -64,6 +64,25 @@ MCP_ROUTES = {
     "/.well-known/oauth-authorization-server",
     "/.well-known/oauth-protected-resource/mcp",
 }
+
+
+class OIDCUnavailableMiddleware:
+    def __init__(self, app):
+        self.app = app
+
+    async def __call__(self, scope, receive, send):
+        try:
+            await self.app(scope, receive, send)
+        except OIDCUnavailable:
+            response = JSONResponse(
+                {"error": "temporarily_unavailable", "error_description": "The identity provider is temporarily unavailable"},
+                status_code=503,
+                headers={"Retry-After": "5", "Cache-Control": "no-store", "Pragma": "no-cache"},
+            )
+            await response(scope, receive, send)
+
+
+mcp_http.add_middleware(OIDCUnavailableMiddleware)
 
 
 class CombinedApplication:

@@ -305,11 +305,14 @@ def create_app(test_config=None):
         ):
             return True
         metadata = oidc_metadata()
-        token = refresh_oidc_token(token, metadata)
-        if not token:
+        refreshed = refresh_oidc_token(token, metadata)
+        if not refreshed:
             oidc_sessions.revoke(session_id)
             return False
-        profile = oidc_userinfo(token, metadata)
+        if refreshed is not token:
+            # Save rotated credentials before userinfo, without marking access verified.
+            oidc_sessions.update(session_id, refreshed, checked_at=0)
+        profile = oidc_userinfo(refreshed, metadata)
         groups = profile.get(cfg["OIDC_GROUP_CLAIM"]) if profile else None
         if (
             not profile
@@ -322,7 +325,7 @@ def create_app(test_config=None):
             return False
         oidc_sessions.update(
             session_id,
-            token,
+            refreshed,
             checked_at=now,
             display_name=oidc_display_name(profile),
         )
@@ -340,10 +343,7 @@ def create_app(test_config=None):
         if local_auth_enabled and hmac.compare_digest(subject.encode(), cfg["ADMIN_USERNAME"].encode()):
             return True
         if oidc_auth_enabled and subject.startswith("oidc:"):
-            try:
-                return await asyncio.to_thread(oidc_session_is_admin, subject[5:])
-            except OIDCUnavailable:
-                return False
+            return await asyncio.to_thread(oidc_session_is_admin, subject[5:])
         return False
 
     oauth.set_subject_validator(mcp_subject_is_authorized)
