@@ -111,7 +111,7 @@
                             </a>
                             <span class="file-date">{{ file.modified|int|timestamp_to_date }}</span>
                             <div class="row-actions">
-                                <button class="copy-button" type="button" data-path="{{ file.relative_path }}" data-image="{{ file.is_image|lower }}" onclick="copyFileUrl(this.dataset.path, this.dataset.image === 'true')" title="Copy direct link" aria-label="Copy direct link to {{ file.name }}">
+                                <button class="copy-button" type="button" data-url="{{ file.share_url }}" onclick="copyFileUrl(this.dataset.url)" title="Copy direct link" aria-label="Copy direct link to {{ file.name }}">
                                     <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M10 13.5a4 4 0 0 0 5.7 0l3-3a4 4 0 0 0-5.7-5.7l-1.7 1.7"/><path d="M14 10.5a4 4 0 0 0-5.7 0l-3 3A4 4 0 0 0 11 19.2l1.7-1.7"/></svg>
                                     Copy link
                                 </button>
@@ -283,9 +283,7 @@
             });
         });
 
-        async function copyFileUrl(filename, isImage) {
-            const path = filename.split('/').map(encodeURIComponent).join('/');
-            const url = `${window.location.origin}/${isImage ? 'view' : 'download'}/${path}`;
+        async function copyFileUrl(url) {
             try {
                 await navigator.clipboard.writeText(url);
                 showToast('Link copied');

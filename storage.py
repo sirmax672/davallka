@@ -5,6 +5,7 @@ import json
 import os
 from pathlib import Path, PurePosixPath
 import re
+import shutil
 import sqlite3
 import subprocess
 import tempfile
@@ -129,13 +130,19 @@ def inspect_video(path):
 
 
 class Store:
-    def __init__(self, legacy_root, state_root, max_file_bytes=100 * 1024**2, max_storage_bytes=10 * 1024**3):
+    def __init__(self, legacy_root, state_root, max_file_bytes=100 * 1024**2, max_storage_bytes=10 * 1024**3, public_root=None):
         self.legacy, self.state = Path(legacy_root).resolve(), Path(state_root).resolve()
         if self.state == self.legacy or self.state.is_relative_to(self.legacy) or self.legacy.is_relative_to(self.state):
             raise RuntimeError("State and legacy storage must be separate directories")
         if not self.legacy.is_dir():
             raise RuntimeError("Legacy storage must exist")
         self.blobs, self.staging = self.state / "blobs", self.state / "staging"
+        self.public_root = Path(public_root).resolve() if public_root else None
+        if self.public_root:
+            for private in (self.state, self.legacy):
+                if self.public_root.is_relative_to(private) or private.is_relative_to(self.public_root):
+                    raise RuntimeError("Public, state and legacy storage must be separate")
+            self.public_root.mkdir(parents=True, exist_ok=True)
         self.blobs.mkdir(parents=True, exist_ok=True)
         self.staging.mkdir(parents=True, exist_ok=True)
         self.db_path = self.state / "catalog.sqlite3"
@@ -231,6 +238,11 @@ class Store:
             raise StorageError("Stored file unavailable", 404, "not_found")
         return path
 
+    def cache_policy(self, asset_id):
+        with self.connection() as db:
+            row = db.execute("SELECT value FROM metadata WHERE key=?", ("cache:" + asset_id,)).fetchone()
+            return row["value"] if row else "inherit"
+
     def list(self, limit=50, offset=0, folder=None, deleted=False, images_only=True, older_than=None, videos_only=False):
         if not 1 <= limit <= 200 or not 0 <= offset <= 2**31 - 1:
             raise StorageError("Invalid pagination")
@@ -291,7 +303,9 @@ class Store:
                     if old:
                         if old["digest"] != request_digest:
                             raise StorageError("Idempotency key reused with different input", 409, "conflict")
-                        return self.row(db, old["asset_id"]), False
+                        asset = self.row(db, old["asset_id"])
+                        self.sync_publication(asset)
+                        return asset, False
                 if choose_suffix:
                     original, counter = PurePosixPath(path), 1
                     while db.execute("SELECT 1 FROM paths WHERE path=?", (path,)).fetchone() or db.execute("SELECT 1 FROM folders WHERE path=?", (path,)).fetchone():
@@ -315,7 +329,9 @@ class Store:
                 db.execute("INSERT INTO paths VALUES (?,?,1)", (path, asset_id))
                 if idempotency_key:
                     db.execute("INSERT INTO idempotency VALUES (?,?,?)", (idempotency_key, asset_id, request_digest))
-                return self.row(db, asset_id), True
+                asset = self.row(db, asset_id)
+                self.sync_publication(asset)
+                return asset, True
         finally:
             temp_path.unlink(missing_ok=True)
 
@@ -353,9 +369,67 @@ class Store:
                         db.execute("UPDATE assets SET name=? WHERE id=?", (value, asset_id))
                 elif operation == "delete":
                     db.execute("UPDATE assets SET deleted_at=?,version=version+1,modified_at=? WHERE id=?", (time.time(), time.time(), asset_id))
+                elif operation == "cache":
+                    db.execute("INSERT INTO metadata VALUES (?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value", ("cache:" + asset_id, str(value)))
+                    db.execute("UPDATE assets SET version=version+1,modified_at=? WHERE id=?", (time.time(), asset_id))
                 else:
                     raise StorageError("Unknown operation")
-            return self.row(db, asset_id)
+            asset = self.row(db, asset_id)
+            if operation in {"delete", "restore"}:
+                self.sync_publication(asset)
+            return asset
+
+    @staticmethod
+    def published_name(asset):
+        # Only server-validated media types can get a browser-renderable extension.
+        extensions = {
+            "image/jpeg": ".jpg", "image/png": ".png", "image/gif": ".gif",
+            "image/webp": ".webp", "image/bmp": ".bmp", "image/x-icon": ".ico",
+            "image/tiff": ".tiff", "video/mp4": ".mp4", "video/quicktime": ".mov",
+            "video/webm": ".webm", "video/x-matroska": ".mkv", "video/x-msvideo": ".avi",
+            "video/mpeg": ".mpg", "video/mp2t": ".ts", "video/ogg": ".ogv",
+            "video/x-ms-asf": ".asf", "video/x-flv": ".flv", "video/3gpp": ".3gp",
+            "video/3gpp2": ".3g2",
+        }
+        return asset["id"] + "-" + asset["sha256"] + extensions.get(asset["media_type"], ".bin")
+
+    def sync_publication(self, asset):
+        if self.public_root is None:
+            return
+        published = self.public_root / self.published_name(asset)
+        if asset["deleted_at"] is not None:
+            published.unlink(missing_ok=True)
+            return
+        if published.is_file() and not published.is_symlink():
+            return
+        source = self.file_path(asset)
+        # Stage privately on the publication filesystem and publish by atomic rename.
+        fd, name = tempfile.mkstemp(prefix=".publish-", dir=self.public_root)
+        temporary = Path(name)
+        try:
+            with os.fdopen(fd, "wb") as target, source.open("rb") as original:
+                shutil.copyfileobj(original, target)
+                target.flush()
+                os.fsync(target.fileno())
+            temporary.chmod(0o644)
+            os.replace(temporary, published)
+        finally:
+            temporary.unlink(missing_ok=True)
+
+    def reconcile_publications(self):
+        if self.public_root is None:
+            return
+        with self.connection(write=True) as db:
+            assets = db.execute("SELECT * FROM assets").fetchall()
+            expected = {self.published_name(asset) for asset in assets if asset["deleted_at"] is None}
+            for path in self.public_root.iterdir():
+                if path.name.startswith(".publish-") or (
+                    re.fullmatch(r"[0-9a-f-]{36}-[0-9a-f]{64}\.[a-z0-9]+", path.name)
+                    and path.name not in expected
+                ):
+                    path.unlink()
+            for asset in assets:
+                self.sync_publication(asset)
 
     def browse(self, folder=""):
         safe_path(folder, allow_empty=True)

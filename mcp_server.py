@@ -115,6 +115,12 @@ def create_mcp(api_url=None, api_token=None, transport=None, server=None):
         return call("GET", "", params=params)
 
     @server.tool(annotations=write, structured_output=True)
+    def set_asset_cache(image_id: str, policy: str | int, expected_version: int) -> dict[str, Any]:
+        """Set app-served file caching to inherit, off, or a TTL in seconds."""
+        return call("POST", asset_path(image_id) + "/cache",
+                    json={"policy": policy, "expected_version": expected_version})
+
+    @server.tool(annotations=write, structured_output=True)
     def rename_image(image_id: str, new_name: str, expected_version: int) -> dict[str, Any]:
         """Change image/video display name; keep the published URL unchanged."""
         return call("POST", asset_path(image_id) + "/rename", json={"name": new_name, "expected_version": expected_version})

@@ -1,0 +1,14 @@
+# Include in the HTTPS server block for the content hostname.
+# Replace the alias with the host's dedicated publication directory.
+location ~ "^/content/([0-9a-f-]{36}-[0-9a-f]{64}\.[a-z0-9]+)$" {
+    alias /srv/davallka-public/$1;
+    disable_symlinks on;
+    default_type application/octet-stream;
+    add_header X-Content-Type-Options nosniff always;
+    add_header Content-Security-Policy "sandbox; default-src 'none'" always;
+    add_header Cache-Control "public, max-age=432000";
+}
+
+location /content/ {
+    return 404;
+}

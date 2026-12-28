@@ -5,7 +5,7 @@ services:
       - "127.0.0.1:${PORT:-8080}:80"
     volumes:
       - ./uploads:/app/uploads:ro
-      - ./state:/app/state
+      - ${DAVALLKA_STATE_DIR:-./state}:/app/state
     env_file: .env
     environment:
       PORT: "80"

@@ -1,0 +1,6 @@
+services:
+  davallka:
+    environment:
+      ASSET_PUBLIC_FOLDER: /app/public-assets
+    volumes:
+      - ${DAVALLKA_PUBLIC_DIR:?Set DAVALLKA_PUBLIC_DIR to a dedicated publication directory}:/app/public-assets

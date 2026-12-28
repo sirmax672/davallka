@@ -35,6 +35,11 @@ Required settings:
 | `PUBLIC_BASE_URL` | Trusted public origin for returned URLs, such as `https://files.example.com`. |
 | `DAVALLKA_API_TOKENS` | JSON mapping of random tokens (at least 32 characters) to explicit `read`, `write`, `delete` scope lists. Empty map disables API access. |
 | `UPLOAD_FOLDER`, `STATE_FOLDER` | Default `uploads` and `state`. |
+| `ASSET_BASE_URL` | Optional public media base with a path prefix, for example `https://media.example.com/content`. The service base still controls login, OAuth and MCP. |
+| `ASSET_PUBLIC_FOLDER` | Dedicated directory for publishing files directly through a static server. With Compose, use the static override and set `DAVALLKA_PUBLIC_DIR`. |
+| `ASSET_CACHE_MODE`, `ASSET_CACHE_TTL` | App delivery cache mode (`off`, `revalidate`, `on`) and seconds (default 300). Default mode is `revalidate`. |
+| `DAVALLKA_STATE_DIR` | Host path mounted at `/app/state` by Compose, default `./state`. |
+| `OIDC_SESSION_SECONDS` | Server-side OIDC lifetime for newly created sessions, 12 hours to 30 days, default 30 days. Provider refresh and group membership still govern access. |
 
 For `AUTH_MODE=hybrid` or `oidc`, configure `OIDC_ISSUER`, `OIDC_CLIENT_ID`, `OIDC_CLIENT_SECRET`, and the exact case-sensitive `OIDC_ADMIN_GROUP`. Register `<PUBLIC_BASE_URL>/auth/oidc/callback` as the provider's exact redirect URI. The client uses the authorization-code flow with S256 PKCE and requests `openid profile email entitlements offline_access` by default; `OIDC_SCOPES` can customize the requested scopes but must retain `openid`, `entitlements`, and `offline_access`. Configure the provider's entitlements mapping to return the configured `OIDC_GROUP_CLAIM` (default `groups`). Each sign-in is verified against the configured issuer and immutable subject; the application never links accounts by email or username. Only members of the configured admin group receive access. Keep the client secret in protected runtime configuration.
 
@@ -47,6 +52,14 @@ Video uploads detect the container from file bytes and accept MP4, MOV, 3GP, Web
 Browser actions require a session and CSRF token. Logout is POST. API credentials are separate from browser sessions. The old `/api/files` endpoint now requires browser authentication; public direct links remain public. `/healthz` checks database availability. Invalid/missing asset paths return HTTP 400/404; revoked/deleted URLs return 410.
 
 An operator-controlled `state/maintenance` marker temporarily returns 503 for file mutations while keeping public reads and login available. This allows read verification before enabling writes during a release.
+
+## Static delivery
+
+For direct Nginx delivery, set `ASSET_BASE_URL=https://media.example.com/content` and run `docker compose -f docker-compose.yml -f docker-compose.static.yml up --build -d` with `DAVALLKA_PUBLIC_DIR` set. Provision that directory for writes by UID 10001 and reads by Nginx. Use [the Nginx location example](deploy/nginx-content.conf.example). Its five-day TTL applies to successful static responses. Put only the publication directory behind this location. Back up the private state and legacy directories to rebuild it.
+
+MCP and API return versioned filenames based on asset ID and content digest. Rename and move leave those links valid. Deletion removes the published copy, and restoration regenerates it. A browser can serve an already cached copy until its TTL expires. Publishing uses extra disk space for the copies. Use the application's download route when an attachment with its display name is needed.
+
+For app delivery, `POST /api/v1/images/{id}/cache` and MCP `set_asset_cache` accept `inherit`, `off` or a TTL in seconds, with the expected asset version. Global `off` takes priority. The Nginx example applies one TTL to static files.
 
 ## Image API
 
@@ -106,7 +119,7 @@ Tools: `upload_image`, `get_image`, `list_images`, `rename_image`, `set_image_pa
 
 Video tools are `upload_video(video_base64, name, idempotency_key, path?)` and `list_videos(limit?, offset?, folder?, deleted?)`. Upload returns the ID and public view/download URLs. Use the existing `get_image`, `rename_image`, `set_image_path`, `delete_image` and `restore_image` tools with that ID to manage the video. Refresh the client's tool list after upgrading.
 
-- Videos may contain up to 50 MiB of decoded bytes. Base64 expands that to about 67 MiB, so the HTTP MCP request limit is 70 MiB. Configure the reverse proxy to accept at least 70 MiB requests. MCP POST requests are processed one at a time to bound allocation of large JSON/base64 payloads. If the slot is occupied for over one second, the request receives HTTP 503 with `Retry-After: 1`. The container allows 64 concurrent connections/tasks across UI, MCP and internal API requests. A client may impose a smaller tool-argument limit of its own.
+- Videos may contain up to 50 MiB of decoded bytes. Base64 expands that to about 67 MiB, so the HTTP MCP request limit is 70 MiB. Configure the reverse proxy to accept at least 70 MiB requests. One large MCP POST and up to four requests of at most 256 KiB can run concurrently. A request that exceeds the configured queue wait (`MCP_QUEUE_WAIT_SECONDS`, default 1 second, maximum 10) receives HTTP 503 with `Retry-After: 1`. The container allows 64 concurrent connections/tasks across UI, MCP and internal API requests. A client may impose a smaller tool-argument limit of its own.
 
 - `upload_image` accepts base64 bytes up to 10 MiB decoded and requires an idempotency key. Larger images use the multipart API. A remote server cannot read a laptop file by path; read/encode the file on the client.
 - Cleanup only lists candidates. Age does not prove an image is unreferenced. Review exact IDs and versions before deletion.

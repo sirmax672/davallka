@@ -84,6 +84,11 @@ def create_app(test_config=None):
         UPLOAD_FOLDER=os.getenv("UPLOAD_FOLDER", "uploads"),
         STATE_FOLDER=os.getenv("STATE_FOLDER", "state"),
         PUBLIC_BASE_URL=os.getenv("PUBLIC_BASE_URL", ""),
+        ASSET_BASE_URL=os.getenv("ASSET_BASE_URL", ""),
+        ASSET_PUBLIC_FOLDER=os.getenv("ASSET_PUBLIC_FOLDER", ""),
+        ASSET_CACHE_MODE=os.getenv("ASSET_CACHE_MODE", "revalidate"),
+        ASSET_CACHE_TTL=int(os.getenv("ASSET_CACHE_TTL", "300")),
+        OIDC_SESSION_SECONDS=int(os.getenv("OIDC_SESSION_SECONDS", str(REFRESH_TOKEN_TTL))),
         API_TOKENS=json.loads(os.getenv("DAVALLKA_API_TOKENS", "{}")),
         MAX_CONTENT_LENGTH=int(os.getenv("MAX_REQUEST_BYTES", str(101 * 1024**2))),
         MAX_FILE_BYTES=int(os.getenv("MAX_FILE_BYTES", str(100 * 1024**2))),
@@ -135,13 +140,31 @@ def create_app(test_config=None):
     if base.scheme not in {"https", "http"} or not base.netloc or base.username or base.password or base.query or base.fragment or base.path not in {"", "/"}:
         raise RuntimeError("PUBLIC_BASE_URL must be a trusted absolute origin")
     cfg["PUBLIC_BASE_URL"] = cfg["PUBLIC_BASE_URL"].rstrip("/")
+    asset_base = cfg["ASSET_BASE_URL"].rstrip("/")
+    if asset_base:
+        parsed = urlsplit(asset_base)
+        if (
+            parsed.scheme not in {"http", "https"} or not parsed.hostname
+            or parsed.username or parsed.password or parsed.query or parsed.fragment
+            or not re.fullmatch(r"(?:/[A-Za-z0-9_-]+)*", parsed.path)
+            or any(ord(char) <= 32 or char in "\\?#" for char in asset_base)
+        ):
+            raise RuntimeError("ASSET_BASE_URL must be an absolute HTTP(S) URL with an optional path prefix")
+    if cfg["ASSET_PUBLIC_FOLDER"] and not asset_base:
+        raise RuntimeError("ASSET_PUBLIC_FOLDER requires ASSET_BASE_URL")
+    if cfg["ASSET_CACHE_MODE"] not in {"off", "revalidate", "on"} or not 1 <= cfg["ASSET_CACHE_TTL"] <= 31536000:
+        raise RuntimeError("Invalid asset cache mode or TTL")
+    if not 43200 <= cfg["OIDC_SESSION_SECONDS"] <= REFRESH_TOKEN_TTL:
+        raise RuntimeError("OIDC_SESSION_SECONDS must be between 12 hours and 30 days")
     if not isinstance(cfg["API_TOKENS"], dict):
         raise RuntimeError("DAVALLKA_API_TOKENS must be a JSON token-to-scope map")
     for token, scopes in cfg["API_TOKENS"].items():
         if not isinstance(token, str) or len(token) < 32 or not isinstance(scopes, list) or not set(scopes) <= {"read", "write", "delete"}:
             raise RuntimeError("API tokens must be random and have explicit read/write/delete scopes")
-    store = Store(cfg["UPLOAD_FOLDER"], cfg["STATE_FOLDER"], cfg["MAX_FILE_BYTES"], cfg["MAX_STORAGE_BYTES"])
+    store = Store(cfg["UPLOAD_FOLDER"], cfg["STATE_FOLDER"], cfg["MAX_FILE_BYTES"], cfg["MAX_STORAGE_BYTES"],
+                  public_root=cfg["ASSET_PUBLIC_FOLDER"])
     store.import_legacy()
+    store.reconcile_publications()
     app.extensions["store"] = store
     oauth = OAuthState(
         store.db_path,
@@ -173,7 +196,7 @@ def create_app(test_config=None):
             store.db_path,
             cfg["SECRET_KEY"],
             cfg["OIDC_ISSUER"],
-            lifetime_seconds=REFRESH_TOKEN_TTL,
+            lifetime_seconds=cfg["OIDC_SESSION_SECONDS"],
         )
         app.extensions["oidc_sessions"] = oidc_sessions
 
@@ -217,8 +240,12 @@ def create_app(test_config=None):
             )
         except httpx.HTTPError as exc:
             raise OIDCUnavailable from exc
-        if response.status_code in {400, 401, 403}:
-            return None
+        if response.status_code == 400:
+            try:
+                if response.json().get("error") == "invalid_grant":
+                    return None
+            except (ValueError, AttributeError):
+                pass
         if response.status_code != 200:
             raise OIDCUnavailable
         try:
@@ -405,8 +432,13 @@ def create_app(test_config=None):
         data = {k: asset[k] for k in keys}
         data["path"] = asset["canonical_path"]
         encoded = quote(data["path"], safe="/")
-        data["url"] = cfg["PUBLIC_BASE_URL"] + "/view/" + encoded
-        data["download_url"] = cfg["PUBLIC_BASE_URL"] + "/download/" + encoded
+        if store.public_root:
+            data["url"] = asset_base + "/" + store.published_name(asset)
+            data["download_url"] = data["url"]
+        else:
+            delivery_base = asset_base or cfg["PUBLIC_BASE_URL"]
+            data["url"] = delivery_base + "/view/" + encoded
+            data["download_url"] = delivery_base + "/download/" + encoded
         return data
 
     def join_folder(name):
@@ -572,6 +604,8 @@ def create_app(test_config=None):
         files, folders = store.browse(folder_path) if current_user.is_authenticated else ([], [])
         for asset in files:
             asset.update(relative_path=asset["canonical_path"], modified=asset["modified_at"], extension=PurePosixPath(asset["canonical_path"]).suffix.lstrip("."))
+            links = public(asset)
+            asset["share_url"] = links["url"] if asset["is_image"] or asset["media_type"].startswith("video/") else links["download_url"]
         return render_template(
             "index.html",
             files=files,
@@ -602,7 +636,19 @@ def create_app(test_config=None):
         asset = store.lookup(path)
         inline = asset["is_image"] or asset["media_type"].startswith("video/")
         response = send_file(store.file_path(asset), mimetype=asset["media_type"], as_attachment=download or not inline, download_name=asset["name"], etag=asset["sha256"], conditional=True, max_age=0)
-        response.headers["Cache-Control"] = "no-cache"
+        cache_mode = cfg["ASSET_CACHE_MODE"]
+        ttl = cfg["ASSET_CACHE_TTL"]
+        if cache_mode != "off":
+            policy = store.cache_policy(asset["id"])
+            if policy == "off":
+                cache_mode = "off"
+            elif policy != "inherit":
+                cache_mode, ttl = "on", int(policy)
+        response.headers["Cache-Control"] = {
+            "off": "no-store",
+            "revalidate": "no-cache",
+            "on": f"public, max-age={ttl}",
+        }[cache_mode] if response.status_code in {200, 206, 304} else "no-store"
         if not inline:
             response.headers["Content-Security-Policy"] = "sandbox; default-src 'none'; frame-ancestors 'none'"
         return response
@@ -687,7 +733,7 @@ def create_app(test_config=None):
     @app.post("/api/v1/images/<asset_id>/<operation>")
     @require_scope("write")
     def change_image(asset_id, operation):
-        if operation not in {"rename", "path", "restore"}:
+        if operation not in {"rename", "path", "restore", "cache"}:
             abort(404)
         body = request.get_json()
         if not isinstance(body, dict):
@@ -696,10 +742,18 @@ def create_app(test_config=None):
         if type(keep) is not bool:
             raise StorageError("keep_old_alias must be a boolean")
         value = body.get("name") if operation == "rename" else body.get("path")
+        if operation == "cache":
+            if store.public_root:
+                raise StorageError("Static delivery cache policy is configured in Nginx")
+            value = body.get("policy")
+            if value not in ("inherit", "off") and (type(value) is not int or not 1 <= value <= 31536000):
+                raise StorageError("Cache policy must be inherit, off, or a TTL in seconds")
         asset = store.mutate(asset_id, operation, body.get("expected_version"), value, keep)
         data = public(asset)
         if operation == "path":
             data["keep_old_alias"] = keep
+        if operation == "cache":
+            data["cache_policy"] = value
         return jsonify(data)
 
     @app.delete("/api/v1/images/<asset_id>")

@@ -1,6 +1,8 @@
 """Run the browser app and authenticated Streamable HTTP MCP on one origin."""
 
 import asyncio
+import math
+import os
 from urllib.parse import urlsplit
 
 from a2wsgi import WSGIMiddleware
@@ -69,19 +71,27 @@ class CombinedApplication:
 
     mcp_post_timeout = 120
 
-    def __init__(self, protocol_app, browser_app):
+    def __init__(self, protocol_app, browser_app, queue_wait=1):
         self.protocol_app = protocol_app
         self.browser_app = browser_app
         self.mcp_request_slot = asyncio.Semaphore(1)
+        self.mcp_small_slots = asyncio.Semaphore(4)
+        if not math.isfinite(queue_wait) or not 0 < queue_wait <= 10:
+            raise ValueError("MCP_QUEUE_WAIT_SECONDS must be above 0 and at most 10")
+        self.mcp_queue_wait = queue_wait
 
     async def __call__(self, scope, receive, send):
         if scope["type"] == "lifespan":
             await self.protocol_app(scope, receive, send)
         elif scope["type"] == "http" and scope["path"] in MCP_ROUTES:
             if scope["path"] == "/mcp" and scope["method"] == "POST":
-                # Bound concurrent base64/JSON allocations before reading the body.
+                # Uvicorn enforces HTTP framing. Unbounded/chunked bodies use the large slot.
+                headers = dict(scope.get("headers", ()))
+                size = headers.get(b"content-length", b"")
+                small = b"transfer-encoding" not in headers and len(size) <= 7 and size.isdigit() and int(size) <= 256 * 1024
+                slot = self.mcp_small_slots if small else self.mcp_request_slot
                 try:
-                    await asyncio.wait_for(self.mcp_request_slot.acquire(), timeout=1)
+                    await asyncio.wait_for(slot.acquire(), timeout=self.mcp_queue_wait)
                 except TimeoutError:
                     response = JSONResponse(
                         {"jsonrpc": "2.0", "id": None, "error": {
@@ -112,11 +122,14 @@ class CombinedApplication:
                     )
                     await response(scope, receive, send)
                 finally:
-                    self.mcp_request_slot.release()
+                    slot.release()
             else:
                 await self.protocol_app(scope, receive, send)
         else:
             await self.browser_app(scope, receive, send)
 
 
-app = CombinedApplication(mcp_http, WSGIMiddleware(web_app, workers=8))
+app = CombinedApplication(
+    mcp_http, WSGIMiddleware(web_app, workers=8),
+    queue_wait=float(os.getenv("MCP_QUEUE_WAIT_SECONDS", "1")),
+)
